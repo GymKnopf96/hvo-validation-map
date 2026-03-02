@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>HVO100 – AVIA: Validierte Distanzen (HUB/VZ → Tankstellen)</title>
+
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+  html,body,#app { height:100%; margin:0; }
+  #map { height:100%; }
+
+  .toolbar {
+    position:absolute; top:10px; right:10px; z-index:1000;
+    display:flex; gap:8px; flex-wrap:wrap;
+  }
+
+  .btn {
+    background:#fff; border:1px solid #d0d7de; border-radius:8px;
+    padding:8px 10px; cursor:pointer;
+    font:14px/1 system-ui,Segoe UI,Roboto,Arial;
+    box-shadow:0 1px 4px rgba(0,0,0,.08);
+  }
+  .btn:hover { background:#f6f8fa; }
+
+  .legend {
+    background:#fff; padding:8px 10px; border-radius:8px;
+    box-shadow:0 2px 10px rgba(0,0,0,.15);
+    font:14px/1.3 system-ui,Segoe UI,Roboto,Arial;
+  }
+
+  .legend h4 { margin:0 0 6px; font-size:14px; }
+  .legend .item { display:flex; align-items:center; margin:4px 0; }
+
+  .legend .swatch {
+    width:12px; height:12px; border-radius:50%;
+    margin-right:8px; box-shadow:0 0 0 1px rgba(0,0,0,.25) inset;
+  }
+
+  .warn { color:#cc3232; font-weight:600; }
+</style>
+</head>
+
+<body>
+<div id="app">
+  <div id="map"></div>
+
+  <div class="toolbar">
+    <button id="fitBtn" class="btn">Alle anzeigen</button>
+    <button id="fsBtn" class="btn">Vollbild (F)</button>
+    <button id="loadBtn" class="btn">HUB/VZ laden & validieren</button>
+  </div>
+</div>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+/*  
+==========================================================
+ DATENBASIS (aus deiner Excel generiert)
+ – TANKS: alle Tankstellen aus "Tankstellen!Langtext"
+ – HUBS:  alle HUB/VZ aus "Zuordnung!Adresse VZ/HUB"
+ – LINKS: Tankstelle ↔ HUB/VZ + Excel-Entfernung
+==========================================================
+*/
+const TANKS = __TANKS_JSON__;
+const HUBS  = __HUBS_JSON__;
+const LINKS = __LINKS_JSON__;
+
+/*  
+==========================================================
+ LEAFLET KONFIGURATION (Cluster deaktiviert!)
+==========================================================
+*/
+const map = L.map('map', { zoomControl:true }).setView([51.2,10.3], 6);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom:19,
+  attribution:'© OpenStreetMap-Mitwirkende'
+}).addTo(map);
+
+const tanksLayer = L.layerGroup();   // ★ EINZELNE Marker, KEIN CLUSTER!
+const hubsLayer  = L.layerGroup();
+const linksLayer = L.layerGroup();
+
+/*  
+==========================================================
+ Farben & Distanzlogik
+==========================================================
+*/
+function colorByDistance(km){
+  if(km == null || isNaN(km)) return '#3388ff';   // blau = keine Angabe
+  if(km <= 10)   return '#2dc937';   // grün
+  if(km <= 50)   return '#e7b416';   // gelb
+  if(km <= 100)  return '#db7b2b';   // orange
+  return '#cc3232';                  // rot
+}
+
+function haversine(lat1,lon1,lat2,lon2){
+  const R = 6371;
+  const toRad = x => x*Math.PI/180;
+  const dLat = toRad(lat2-lat1);
+  const dLon = toRad(lon2-lon1);
+  const a = Math.sin(dLat/2)**2 +
+            Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*
+            Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+
+/*  
+==========================================================
+ Tankstellen zeichnen (Einzelmarker!)
+==========================================================
+*/
+const tankByAddr = new Map();
+
+TANKS.forEach(t => {
+  tankByAddr.set(t.addr, t);
+  const m = L.circleMarker([t.lat, t.lon],{
+    radius:7, color:'#2b8cbe', weight:2,
+    fillColor:'#2b8cbe', fillOpacity:0.6
+  }).bindPopup(`<b>${t.name}</b><br>${t.addr}`);
+
+  tanksLayer.addLayer(m);
+});
+
+map.addLayer(tanksLayer);
+map.fitBounds(tanksLayer.getBounds().pad(0.2));
+
+/*  
+==========================================================
+ Layer Control
+==========================================================
+*/
+L.control.layers(null, {
+  "Tankstellen": tanksLayer,
+  "HUB/VZ": hubsLayer,
+  "Verbindungen": linksLayer
+},{collapsed:false}).addTo(map);
+
+/*  
+==========================================================
+ Legende
+==========================================================
+*/
+const legend = L.control({position:'bottomright'});
+legend.onAdd = function(){
+  const div = L.DomUtil.create('div','legend');
+  div.innerHTML = `
+    <h4>Legende</h4>
+    <div class='item'><span class='swatch' style='background:#2b8cbe'></span> Tankstelle</div>
+    <div class='item'><span class='swatch' style='background:#6f42c1'></span> HUB/VZ</div>
+    <div class='item'><span class='swatch' style='background:#2dc937'></span> ≤ 10 km</div>
+    <div class='item'><span class='swatch' style='background:#e7b416'></span> 11–50 km</div>
+    <div class='item'><span class='swatch' style='background:#db7b2b'></span> 51–100 km</div>
+    <div class='item'><span class='swatch' style='background:#cc3232'></span> > 100 km</div>
+  `;
+  return div;
+};
+legend.addTo(map);
+
+/*  
+==========================================================
+ HUB/VZ → Tankstelle  (Geocoding + Distanz)
+==========================================================
+*/
+const cacheKey='geocode_cache_v4';
+let cache = {};
+try { cache = JSON.parse(localStorage.getItem(cacheKey)||'{}'); } catch(e){}
+
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+async function geocode(addr){
+  if(cache[addr]) return cache[addr];
+
+  const url=`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(addr)}`;
+  const res = await fetch(url,{
+    headers:{'Accept':'application/json','User-Agent':'OTLG-Leaflet-Map'}
+  });
+  if(!res.ok) return null;
+
+  const js = await res.json();
+  if(js && js.length){
+    const o={lat:parseFloat(js[0].lat), lon:parseFloat(js[0].lon)};
+    cache[addr]=o;
+    localStorage.setItem(cacheKey, JSON.stringify(cache));
+    return o;
+  }
+  return null;
+}
+
+/*  
+==========================================================
+ Button: „HUB/VZ laden & validieren“
+==========================================================
+*/
+document.getElementById('loadBtn').onclick = async () => {
+  alert("HUB/VZ werden live geokodiert – bitte kurz warten…");
+
+  hubsLayer.clearLayers();
+  linksLayer.clearLayers();
+
+  const hubCoord = {};
+
+  // HUBs setzen
+  for(const h of HUBS){
+    const c = await geocode(h.addr);
+    await sleep(1100);
+
+    if(c){
+      hubCoord[h.addr] = c;
+      hubsLayer.addLayer(
+        L.circleMarker([c.lat,c.lon],{
+          radius:8, color:'#6f42c1', weight:2,
+          fillColor:'#6f42c1', fillOpacity:0.6
+        }).bindPopup(`<b>${h.name}</b><br>${h.addr}`)
+      );
+    }
+  }
+  if(!map.hasLayer(hubsLayer)) map.addLayer(hubsLayer);
+
+  // VERBINDUNGEN Tankstelle ↔ HUB
+  LINKS.forEach(l => {
+    const t = l.tank;
+    const hc = hubCoord[l.hubAddr];
+
+    if(!t || !hc) return;
+
+    const computed = haversine(hc.lat, hc.lon, t.lat, t.lon);
+    const provided = l.providedDist;
+
+    const warn = (provided!=null &&
+                  Math.abs(provided-computed) > Math.max(2, provided*0.2));
+
+    const html = `
+      <b>${l.hubName}</b> ⇄ <b>${t.name}</b><br>
+      <small>berechnet: ${computed.toFixed(1)} km · angegeben: ${
+        provided!=null ? provided.toFixed(1)+" km" : "k.A."
+      }</small>
+      ${warn ? "<br><span class='warn'>Abweichung >20% oder >2 km</span>" : ""}
+    `;
+
+    linksLayer.addLayer(
+      L.polyline(
+        [[hc.lat,hc.lon], [t.lat,t.lon]],
+        {color:colorByDistance(computed), weight:3, opacity:0.8}
+      ).bindPopup(html)
+    );
+  });
+
+  if(!map.hasLayer(linksLayer)) map.addLayer(linksLayer);
+};
+
+/*  
+==========================================================
+ Vollbild & Fit
+==========================================================
+*/
+document.getElementById('fsBtn').onclick = () => {
+  if(!document.fullscreenElement)
+    document.documentElement.requestFullscreen();
+  else
+    document.exitFullscreen();
+};
+
+document.getElementById('fitBtn').onclick = () => {
+  const g = L.featureGroup([tanksLayer,hubsLayer,linksLayer]);
+  map.fitBounds(g.getBounds().pad(0.2));
+};
+</script>
+</body>
+</html>
